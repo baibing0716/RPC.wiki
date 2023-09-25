@@ -120,5 +120,217 @@ N的大小：并不固定，根据数据本身的大小或长度，在传输的�
 ```
 ### 2.3.2 复合数据类型
 ```
-(1) 枚举enum               枚举类型的第一个元素的值必须从0开始，default值默认也是第一个元素的值
+(1) 枚举enum               
+
+枚举类型的第一个元素的值必须从0开始，default值默认也是第一个元素的值, enum可以为不同枚举常量定义相同的值 allow_alias = true;
+
+当枚举类型在message内部被定义，若同文件的另一个message'也想使用该enum，引用方式 messageName.enumName; 示例格式1： SearchRequest.Corpus（类型） o(对象)
+
+// 格式1：
+message SearchRequest {
+    string query = 1;
+    int32 page_number = 2;
+    int32 result_per_page = 3;
+    enum Corpus {                          // 可以定义在同一个文件的外部
+       UNIVERSAL = 0;
+       WEB = 1;
+       IMAGES = 2;
+       LOCAL = 3;
+       NEWS = 4;
+       PRODUCTS = 5;
+       VIDEO = 6;
+    }
+    message PhoneNumber {                  // message嵌套建议定义在内部 
+        string number = 1;
+        int32  type = 2;
+    }
+    Corpus corpus = 4;       
+}
+// 格式2
+message SearchRequest {
+    string query = 1;
+    int32 page_number = 2;
+    int32 result_per_page = 3;
+    message PhoneNumber {                 // message嵌套建议定义在内部 
+        string number = 1;
+        int32  type = 2;
+    }
+    Corpus corpus = 4;       
+}
+enum Corpus {
+   optional allow_alias = true;       // VIDEO 和 VIDEO_3D 设置同样的val
+   UNIVERSAL = 0;
+   WEB = 1;
+   IMAGES = 2;
+   LOCAL = 3;
+   NEWS = 4;
+   PRODUCTS = 5;
+   VIDEO = 6;
+   VIDEO_3D = 6;
+}
+
+(2) Any类型 
+
+Any类型类似C++泛型概念，可以定义为任意类型，任意类型<--->Any   序列化方法： PackFrom(对象名称)  反序列化方法： UnpackTo(对象地址)
+
+Any类型的使用必须导入 import "google/protobuf/any.proto";
+
+Any类型可以repeated修饰
+
+示例：
+message ErrorStatus {
+    string message = 1;
+    repeated google.protobuf.Any details = 2;              // 存在多个details
+}
+
+// 在.cpp文件中对Any类型打包
+NetworkErrorStatus netstatus = ...;
+ErrorStatus status;
+status.add_details()->PackFrom(netstatus);
+
+// 在.cpp文件中对Any类型解析
+ErrorStatus status = ...;
+for (const Any& d : status.details()) {                   // status.details(): protoc编译.proto生成的*.pb.cc 和*.pb.h中返回成员变量的方法
+    if (d.Is<NetworkErrorStatus>()) {
+        NetworkErrorStatus neterrstatus;
+        d.UnpackTo(&neterrstatus);
+        // ...... 对解析的网络错误进行处理
+    }
+}
+
+(3) oneof类型
+
+（a）oneof 类似C++中的union，所有字段共享一段内存，只能同时设置一个字段的值，设置oneof的任何字段都会自动清除所有其它的字段
+
+（b）oneof 使用case() 或 WhichOneof()检测使用的是哪个字段
+
+（c）oneof 不能声明为repeated
+
+（d）oneof 可以在内部添加和删除字段，但添加和删除时必须要小心（不建议随便添加删除）
+
+示例：
+message SampleMessage {
+   oneof test {
+      string name = 4;
+      SubMessage submessage = 9; 
+   }
+}
+
+// 验证特性a
+SampleMessage m;
+m.set_name("fanchen");
+CHECK(m.has_name());
+m.mutable_submessage();         // 清空该字段
+CHECK(!m.has_name());
+
+// oneof容易出现内存崩溃问题
+SampleMessage m;
+SubMessage* submsg = m.mutable_submessage();
+m.set_name("fanchen");         // 清空submessage 
+submsg->set_...或其它方法会出现内存崩溃
+
+（4）map类型
+
+map定义与C++的定义较为类似， 通常key的类型是 int、string;     而value的类型则不局限，value可以为自定义message类型
+
+map对象可以用repeated修饰，但内部的key、val不能用repeated修饰
+
+多个map对象，在.proto生成文本格式的时候会按照key进行排序
+
+map中key如果有重复的，只会使用第一个key
+
+// 格式1
+map<key_type, val_type> m = 编号;
+
+// 格式2
+message SampleMap {
+    key_type key = 1;
+    val_type val = 2;
+}
+repeated SampleMap m = 编号;
+```
+## 2.4 对于message中声明的各个字段类型的默认值
+```
+string  空的字符串
+bytes   默认是空的
+bool    false
+数值    默认是0
+枚举    第一个枚举值，即0
+repeated 默认空
+```
+## 2.5 编号
+```
+编号： 唯一性 每个字段有个唯一的Tag，不得随意改动
+
+1-15： 占1个字节，包含标识符和字段
+
+16-2047：占2个字节
+
+最小编号： 1
+
+最大编号: 2^29 - 1
+
+不可以使用的编号：【19000-19999】
+
+*******考虑将来业务扩展： 可以预留一些标识符、编号； 预留的要么是标识符、要么是编号
+message Foo {
+   reserved 2, 15, 9 to 11;           // 预留编号 2 9 10 11 15
+   reserved "foo", "bar";             // 预留标识符 foo bar
+}
+```
+## 2.5 复杂的message
+```
+// (1) 单个.proto文件定义多个消息类型
+syntax = "proto3";
+message T1 {
+    int32 type = 1;
+    int32 len = 2;
+}
+message T2 {
+    string query = 1;
+    int32 page_number = 2;
+}
+
+// (2) message可以多级嵌套
+message Outer {                          // Level0
+    message MiddleA {                    // Level1
+        message InnerA {                 // Level2
+           int64 ival = 1;
+           bool  flag = 2;
+        }
+    }
+    message MiddleB {                    // Level1
+        message InnerB {                 // Level2
+           string name = 1;
+           int32 type = 2;
+        }         
+    }
+}
+```
+## 2.6 随着业务扩展，message的扩展
+```
+(1) 不得更改当前已有字段的标识、编号
+
+(2) 在定义消息的最初尽量多reserved一些标识、编号
+```
+
+# 三、 消息如何在RPC的系统中被调用
+```
+==============在.proto中message想要被RPC系统调用，必须在.proto文件中定义一个RPC服务接口==============
+示例：
+service MyselfService {
+    // 关键字(rpc) 包含函数名(GetUser)、函数参数类型(Request)、返回值类型(Response) 
+    rpc GetUser(Request) returns (Response);               
+}
+```
+# 四、 .proto文件的意义
+```
+.proto文件意义： 规定了客户端 与 RPC服务端通信的消息格式
+
+.proto文件在实际编写code中使用：  *.proto文件--------->protoc编译器------>生成*.pb.cc和*.pb.h文件
+
+编译范例：
+（1） protoc --proto_path = ".proto所在的路径" --cpp_out = "生成*.pb.cc和*.pb.h文件所在路径";     // 详见 protoc  --help
+
+（2）编译C++文件必须链接 -lprotobuf
 ```
