@@ -28,5 +28,97 @@
 
 ## 1.2  示例说明
 ```
-syntax = "proto3"; 
+// A.proto文件
+
+syntax = "proto3";                // 该.proto文件采用proto3的语法格式进行解析
+
+package foo.bar;                  // 为.proto文件添加package声明符，防止不同.proto项目间消息类型的命名冲突（命名空间）
+
+message Open{
+   ......
+}
+
+// B.proto文件
+syntax = "proto3";                // 该.proto文件采用proto3的语法格式进行解析
+package mynamespace;              // 定义B.proto的命名空间
+import "./A.proto";               // 导入当前目录下的A.proto文件
+message Foo {
+   ......
+   foo.bar.Open open = 1;        // 引用A.proto文件Open作为B.proto消息Foo对象的成员
+   ......
+}
+```
+# 2. Message定义
+## 2.1 message模板如下
+```
+消息成员的定义
+message TestName {               // 消息名称建议采用驼峰命名，首字母大写
+   [修饰符] 类型 字段名称 = 唯一编号;                    
+   ......
+}
+```
+## 2.2 消息字段的修饰符
+```
+(1) required： 表示该字段必须字段；
+
+               必须字段对于发送方（sender）：在发送消息时必须设置该字段的值；         没有设置，编码异常，消息会被丢失
+
+               必须字段对于接受方（receiver）: 在接受消息时必须能够识别该字段的值；   无法识别，编码异常，消息会被丢失
+
+(2) optional： 表示该字段可选； 
+
+               可选字段对于发送方（sender）：可以设置、也可以不设置该字段
+
+               可选字段对于接受方（receiver）: 如果能识别该字段，就处理； 不能识别该字段，则忽略；
+
+(3) repeated:  表示该字段可以包含0-N个元素，表示一次可以发送或接受0-N个该元素的值；（可以认为传递了一个数组）
+```
+## 2.3 消息类型
+```
+(1) 基本数据类型
+
+(2) 复合的数据类型
+```
+### 2.3.1 基本数据类型
+```
+bool       1个字节
+
+double     N      
+
+float      N
+
+int32      N
+
+uint32     N
+
+int64      N
+
+uint64     N
+
+sint32     N
+
+sint64     N
+
+fixed32    4个字节
+
+fixed64    8个字节
+
+sfixed32   4个字节                 sfixed32、sfixed64、sint32、sint64主要是为了处理负数，处理负数更高效
+
+sfixed64   8个字节
+
+string     N                       只能处理ASCII码字符
+
+bytes      N                       处理多字节语言字符（中文）
+
+enum       N(uint32)               用户自定义枚举类型
+
+message    N                       用户自定义消息类型（嵌套）
+
+---------------------------------------------------------------
+N的大小：并不固定，根据数据本身的大小或长度，在传输的过程中会进行压缩
+```
+### 2.3.2 复合数据类型
+```
+(1) 枚举enum               枚举类型的第一个元素的值必须从0开始，default值默认也是第一个元素的值
 ```
