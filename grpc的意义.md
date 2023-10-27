@@ -99,15 +99,138 @@ using IM::Login::IMRegistRes;
 using IM::Login::IMLoginReq;
 using IM::Login::IMLoginRes;
 ------------------------------------------Server实现Servie类中虚函数--------------------------------------------
-class IMServerImpl : public IMLogin::Service {
+class IMServiceImpl : public IMLogin::Service {
     // 注册
-    virturl Status Regist(ServiceContext* ctx, const IMRegistReq* req, IMRegistRes* res)
+    virturl Status Regist(ServiceContext* ctx, const IMRegistReq* req, IMRegistRes* res) override 
+    {
+        cout << "Regist Request username: " << req->user_name() << endl;
+        res->set_user_name(req->user_name());
+        res->set_user_id(10);
+        res->set_return_code(0);
+        return Status::OK;
+    }
    
-    virturl Status Login(ServiceContext* ctx, const IMLoginReq* req, IMLoginRes* res)         
+    virturl Status Login(ServiceContext* ctx, const IMLoginReq* req, IMLoginRes* res) override
+    {
+        cout << "Login Request username: " << req->user_name() << endl;
+        res->set_user_name(req->user_name());
+        res->set_result_code(1);
+        return Status::OK;
+    }
 };
+void RunServer()
+{
+    std::string server_addr("0.0.0.0:50051");
+    // 定义自己服务对象
+    IMServiceImpl imservice;
+
+    // RPC提供的服务对象构造器、添加channel属性
+    ServerBuilder builder;
+    builder.AddListeningPort(server_addr, grpc::InsecureServerCredientials());
+    builder.AddChannelArgument(GRPC_ARG_KEEPALIVE_TIME_MS, 5000);
+    builder.AddChannelArgument(GRPC_ARG_KEEPALIVE_TIMEOUT_MS, 10000);
+    builder.AddChannelArgument(GRPC_ARG_KEEPALIVE_PERMIT_WITHOUT_CALSS, 1);
+
+    // builder绑定自定义imservice
+    builder.RegisterService(&imservice);
+
+    // 创建启动
+    std::unique_ptr<Server> server(builder.BuildAndStart());
+
+    // 进入服务器循环
+    server.Wait();
+}
 ------------------------------------------Server实现Servie类中虚函数--------------------------------------------
 int main (int argc, char** argv)
 {
+    RunServer();
+    return 0;
+}
+```
+## 2.3 编写client.cc文件
+```
+// 标准C++头文件
+#include <string>
+#include <iostream>
 
+// grpc的头文件
+#include <grpcpp/grpcpp.h>
+
+// 通过proto文件生成的.h文件
+#include "IM.Login.pb.h"
+#include "IM.Login.grpc.pb.h"
+-------------------------------------------头文件---------------------------------------------
+
+------------------------------------------命名空间--------------------------------------------
+// 这些是grpc Client必要的命名空间 ---------与Server有差异
+using grpc::Channel;
+using grpc::ClientContext;
+using grpc::Status;
+
+// 与.proto文件呼应的自定义命名空间
+using IM::Login::IMLogin;                 # IM::Login其实是对应package的值IM.Login； IMLogin是指的Service的类名
+using IM::Login::IMRegistReq;             # 前面部分同上; IMRegistReq指的是Message IMRegistReq
+using IM::Login::IMRegistRes;
+using IM::Login::IMLoginReq;
+using IM::Login::IMLoginRes;
+------------------------------------------Client实现自己的类--------------------------------------------
+class ImLoginClient
+{
+public:      
+      ImLoginClient(std::shared_ptr<Channel> channel) : stub_(ImLogin::NewStub(channel)) {}
+
+      void ClientRegister(const std::string username, const string password)
+      {
+          // 组装请求体
+          IMRegistReq req;
+          req.set_user_name(username);
+          req.set_password(password);
+          // 出参 response 及 context
+          IMRegistRes res;
+          ClientContext ctx;
+          // 通过客户端stub_对象调用rpc注册的远程接口
+          Status status = stub_->Regist(&ctx, &req, &res);
+          if (status.ok()) {
+              std::cout << "Register-->Response username: " << res.user_name() << ", user_id: " << res.user_id() << std::endl;
+          } else {
+              std::cout << "Register-->Response failed result_code : " << res.result_code () << std::endl;
+          }
+      }
+
+      void ClientLogin(const std::string username, const string password)
+      {
+          // 组装请求体
+          IMRegistReq req;
+          req.set_user_name(username);
+          req.set_password(password);
+          // 出参 response 及 context
+          IMRegistRes res;
+          ClientContext ctx;
+          // 通过客户端stub_对象调用rpc注册的远程接口
+          Status status = stub_->Regist(&ctx, &req, &res);
+          if (status.ok()) {
+              std::cout << "Login-->Response username: " << res.user_name() << std::endl;
+          } else {
+              std::cout << "Login-->Response failed result_code : " << res.result_code() << std::endl;
+          }
+      }
+private:
+      std::unique_ptr<ImLogin::Stub> stub_;
+};
+------------------------------------------Client实现自己的类--------------------------------------------
+
+void RunClient()
+{
+    std::string clientaddr = "localhost::50051";
+     
+    // 通过Channel创建对象ImLoginClient
+    ImLoginClient imLoginClientObj(grpc::CreateChannel(clientaddr, grpc::InsecureChannelCredientials()));
+
+    string username = "baibing";
+    string password = "123456";
+    
+    // 客户端对象调用 自己的方法
+    imLoginClientObj.ImLoginClient(username, password);
+    imLoginClientObj.ClientLogin(username, password);
 }
 ```
