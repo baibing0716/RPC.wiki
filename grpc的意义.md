@@ -34,6 +34,12 @@
        # 且Service定义设置存在于IM.Login.grpc.pb.h和IM.Login.grpc.pb.cc文件中
 
 （2） 编写server.cc文件，详见2.2
+
+（3） 编写client.cc文件，详见2.3
+
+（4） 编写CMakeList.txt文件 
+
+（5） 运行即可
 ```
 # 二、 grpc的proto文件示例
 ## 2.1 grpc的proto文件
