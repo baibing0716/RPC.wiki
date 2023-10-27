@@ -11,9 +11,11 @@
 ```
 (1) 编写用于双端通信的.proto文件
 
-(2) 编写client.cc文件
+(2) 编写server.cc文件
 
-(3) 编写server.cc文件
+(3) 编写client.cc文件
+
+(4) 编写CMakeList.txt文件 --------参考原grpc提供的CMakeList.txt文件
 ```
 ## 1.3 grpc注册服务的步骤
 ```
