@@ -7,6 +7,8 @@
         \ _ .proto文件_/
 
 约定了其双方通信的channel、通信消息格式Message
+
+GRPC使用http2作为底层通信协议
 ``` 
 ## 1.2 grpc需要编写的文件
 ```
