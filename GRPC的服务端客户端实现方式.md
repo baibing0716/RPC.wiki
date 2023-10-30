@@ -334,6 +334,137 @@ int main(int argc, char** argv) {
 ```
 ## 4.3 异步的server.cc
 ```
+#include <iostream>
+#include <memory>
+#include <string>
+#include <thread>
+
+#include "absl/flags/flag.h"
+#include "absl/flags/parse.h"
+#include "absl/strings/str_format.h"
+
+#include <grpc/support/log.h>
+#include <grpcpp/grpcpp.h>
+
+#ifdef BAZEL_BUILD
+#include "examples/protos/helloworld.grpc.pb.h"
+#else
+#include "helloworld.grpc.pb.h"
+#endif
+
+ABSL_FLAG(uint16_t, port, 50051, "Server port for the service");
+
+using grpc::Server;
+using grpc::ServerAsyncResponseWriter;
+using grpc::ServerBuilder;
+using grpc::ServerCompletionQueue;
+using grpc::ServerContext;
+using grpc::Status;
+using helloworld::Greeter;
+using helloworld::HelloReply;
+using helloworld::HelloRequest;
+
+class ServerImpl final {
+ public:
+  ~ServerImpl() {
+    server_->Shutdown();   
+    cq_->Shutdown();            // server关机了cq也应该关机
+  }
+
+  // server运行函数
+  void Run(uint16_t port) {
+    std::string server_address = absl::StrFormat("0.0.0.0:%d", port);
+
+    ServerBuilder builder;    
+    builder.AddListeningPort(server_address, grpc::InsecureServerCredentials());  
+    builder.RegisterService(&service_);          // 注册服务
+    
+    cq_ = builder.AddCompletionQueue();          // 获取用于异步通信的完成队列
+
+    server_ = builder.BuildAndStart();           // server启动
+    std::cout << "Server listening on " << server_address << std::endl;
+
+    // 执行轮询函数
+    HandleRpcs();
+  }
+
+ private:
+  // 调用服务请求所需status、status转换逻辑
+  class CallData {
+   public:
+    
+    CallData(Greeter::AsyncService* service, ServerCompletionQueue* cq) : service_(service), cq_(cq), responder_(&ctx_), status_(CREATE)
+    {      
+        Proceed();
+    }
+
+    void Proceed() {
+      // 状态机 
+      if (status_ == CREATE) {                                                      // curstate = CREATE nxtstate = PROCESS 处理函数RequestSayHello
+      
+        status_ = PROCESS;          
+        service_->RequestSayHello(&ctx_, &request_, &responder_, cq_, cq_, this);   // this指针是指示认证请求唯一指针（使得CallData实例可保存不同请求）
+        
+      } else if (status_ == PROCESS) {
+        
+        new CallData(service_, cq_);                                                // 构建新的CallData实例
+       
+        std::string prefix("Hello ");                                               // 设置reply
+        reply_.set_message(prefix + request_.name());
+
+        status_ = FINISH;                                                           // curstate = PROCESS nxtstate = FINISH
+        responder_.Finish(reply_, Status::OK, this);                                // responder_发送finish
+      } else {
+        GPR_ASSERT(status_ == FINISH);                                              // finish  delete calldata实例        
+        delete this;
+      }
+    }
+
+   private:
+    
+    Greeter::AsyncService* service_;                                                // 异步server
+    
+    ServerCompletionQueue* cq_;                                                     // CS通信数据结构
+    
+    ServerContext ctx_;
+  
+    HelloRequest request_;
+  
+    HelloReply reply_;
+   
+    ServerAsyncResponseWriter<HelloReply> responder_;                              // 返回客户端的方法
+   
+    enum CallStatus { CREATE, PROCESS, FINISH };
+
+    CallStatus status_;                                                            // CallData的当前状态
+  };
+
+  // 该方法支持多线程
+  void HandleRpcs() {
+    
+    new CallData(&service_, cq_.get());                                           // 定义CallData实例 该实例的地址为 void* tag
+    void* tag;                                                                    // 定义请求req的唯一标识
+    bool ok;
+    while (true) {
+
+      GPR_ASSERT(cq_->Next(&tag, &ok));                                           // 阻塞等待从完成队列中读取下一个事件, 事件由其标记唯一标识，在本例中，该标记是CallData实例的内存地址
+      GPR_ASSERT(ok);
+      static_cast<CallData*>(tag)->Proceed();                                     // this CallData调用Proceed
+    }
+  }
+
+  std::unique_ptr<ServerCompletionQueue> cq_;
+  Greeter::AsyncService service_;
+  std::unique_ptr<Server> server_;
+};
+
+int main(int argc, char** argv) {
+  absl::ParseCommandLine(argc, argv);
+  ServerImpl server;
+  server.Run(absl::GetFlag(FLAGS_port));
+
+  return 0;
+}
 ```
 # 5.回调方式
 ## 5.1 回调的client.cc
