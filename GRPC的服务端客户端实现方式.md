@@ -231,7 +231,106 @@ int main(int argc, char** argv) {
 ```
 ## 4.2 异步的client.cc实现方式二
 ```
+#include <iostream>
+#include <memory>
+#include <string>
+#include <thread>
 
+#include "absl/flags/flag.h"
+#include "absl/flags/parse.h"
+
+#include <grpc/support/log.h>
+#include <grpcpp/grpcpp.h>
+
+#ifdef BAZEL_BUILD
+#include "examples/protos/helloworld.grpc.pb.h"
+#else
+#include "helloworld.grpc.pb.h"
+#endif
+
+ABSL_FLAG(std::string, target, "localhost:50051", "Server address");
+
+using grpc::Channel;
+using grpc::ClientAsyncResponseReader;
+using grpc::ClientContext;
+using grpc::CompletionQueue;
+using grpc::Status;
+using helloworld::Greeter;
+using helloworld::HelloReply;
+using helloworld::HelloRequest;
+
+class GreeterClient {
+ public:
+  explicit GreeterClient(std::shared_ptr<Channel> channel) : stub_(Greeter::NewStub(channel)) {}
+
+  void SayHello(const std::string& user) {
+  
+    HelloRequest request;
+    request.set_name(user);
+
+    // 构建异步调用对象
+    AsyncClientCall* call = new AsyncClientCall;
+
+    // stub_->PrepareAsyncSayHello异步接口创建一个异步调用实例
+    call->response_reader = stub_->PrepareAsyncSayHello(&call->context, request, &cq_);
+
+    // StartCall才是真正启动异步调用
+    call->response_reader->StartCall();
+
+    // 请求在RPC完成后，使用服务器的响应；“状态”，指示操作是否成功。(void*)call表示一个tag标记请求对象内存地址。
+    call->response_reader->Finish(&call->reply, &call->status, (void*)call);
+  }
+
+  // 轮询检查服务端已完成的响应
+  void AsyncCompleteRpc() {    
+    void* got_tag;
+    bool ok = false;
+    
+    while (cq_.Next(&got_tag, &ok)) {   // 阻塞，直到完成队列"cq"中的下一个结果可用。
+      
+      AsyncClientCall* call = static_cast<AsyncClientCall*>(got_tag); // 本例中的标签是调用对象的内存位置
+      
+      GPR_ASSERT(ok);                                                 // 验证请求是否成功完成
+
+      if (call->status.ok())
+        std::cout << "Greeter received: " << call->reply.message() << std::endl;
+      else
+        std::cout << "RPC failed" << std::endl;
+      delete call;                                                    // 完成后，取消分配调用对象
+    }
+  }
+
+ private:
+  struct AsyncClientCall {                                            // 封装的异步客户端调用信息
+    HelloReply reply;
+    ClientContext context;
+    Status status;
+    std::unique_ptr<ClientAsyncResponseReader<HelloReply>> response_reader;
+  };
+  
+  std::unique_ptr<Greeter::Stub> stub_;                               // 从通道中传递的serverstub
+  CompletionQueue cq_;                                                // CS模型通信队列
+};
+
+int main(int argc, char** argv) {
+  // 通过channel创建greeter对象
+  absl::ParseCommandLine(argc, argv);  
+  std::string target_str = absl::GetFlag(FLAGS_target);
+  GreeterClient greeter(grpc::CreateChannel(target_str, grpc::InsecureChannelCredentials()));
+
+  // 生成无限循环的读取器线程
+  std::thread thread_ = std::thread(&GreeterClient::AsyncCompleteRpc, &greeter); // 开启一个线程执行异步轮询函数AsyncCompleteRpc
+
+  for (int i = 0; i < 100; i++) {
+    std::string user("world " + std::to_string(i));
+    greeter.SayHello(user);
+  }
+
+  std::cout << "Press control-c to quit" << std::endl << std::endl;
+  thread_.join();
+
+  return 0;
+}
 ```
 ## 4.3 异步的server.cc
 ```
