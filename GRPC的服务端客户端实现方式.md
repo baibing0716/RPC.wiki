@@ -92,12 +92,148 @@ int main(int argc, char** argv) {
 ```
 ## 3.2 同步的server.cc
 ```
+#include <iostream>
+#include <memory>
+#include <string>
+
+#include "absl/flags/flag.h"
+#include "absl/flags/parse.h"
+#include "absl/strings/str_format.h"
+
+#include <grpcpp/ext/proto_server_reflection_plugin.h>
+#include <grpcpp/grpcpp.h>
+#include <grpcpp/health_check_service_interface.h>
+
+#ifdef BAZEL_BUILD
+#include "examples/protos/helloworld.grpc.pb.h"
+#else
+#include "helloworld.grpc.pb.h"
+#endif
+
+using grpc::Server;
+using grpc::ServerBuilder;
+using grpc::ServerContext;
+using grpc::Status;
+using helloworld::Greeter;
+using helloworld::HelloReply;
+using helloworld::HelloRequest;
+
+ABSL_FLAG(uint16_t, port, 50051, "Server port for the service");
+
+class GreeterServiceImpl final : public Greeter::Service {
+  Status SayHello(ServerContext* context, const HelloRequest* request, HelloReply* reply) override {
+    std::string prefix("Hello ");
+    reply->set_message(prefix + request->name());
+    return Status::OK;
+  }
+};
+
+void RunServer(uint16_t port) {
+  std::string server_address = absl::StrFormat("0.0.0.0:%d", port);
+  GreeterServiceImpl service;
+
+  grpc::EnableDefaultHealthCheckService(true);
+  grpc::reflection::InitProtoReflectionServerBuilderPlugin();
+  
+  ServerBuilder builder;
+  builder.AddListeningPort(server_address, grpc::InsecureServerCredentials());
+  builder.RegisterService(&service);
+ 
+  std::unique_ptr<Server> server(builder.BuildAndStart());
+  std::cout << "Server listening on " << server_address << std::endl;
+
+  // mainloop
+  server->Wait();
+}
+
+int main(int argc, char** argv) {
+  absl::ParseCommandLine(argc, argv);
+  RunServer(absl::GetFlag(FLAGS_port));
+  return 0;
+}
 ```
 # 4.异步方式
-## 4.1 异步的client.cc
+## 4.1 异步的client.cc实现方式一
 ```
+#include <iostream>
+#include <memory>
+#include <string>
+
+#include "absl/flags/flag.h"
+#include "absl/flags/parse.h"
+
+#include <grpc/support/log.h>
+#include <grpcpp/grpcpp.h>
+
+#ifdef BAZEL_BUILD
+#include "examples/protos/helloworld.grpc.pb.h"
+#else
+#include "helloworld.grpc.pb.h"
+#endif
+
+ABSL_FLAG(std::string, target, "localhost:50051", "Server address");
+
+using grpc::Channel;
+using grpc::ClientAsyncResponseReader;
+using grpc::ClientContext;
+using grpc::CompletionQueue;
+using grpc::Status;
+using helloworld::Greeter;
+using helloworld::HelloReply;
+using helloworld::HelloRequest;
+
+class GreeterClient {
+ public:
+  explicit GreeterClient(std::shared_ptr<Channel> channel) : stub_(Greeter::NewStub(channel)) {}
+
+  std::string ClientSayHello(const std::string& user) {
+    
+    Status status;
+    HelloRequest request;
+    HelloReply reply;
+    ClientContext context;
+    request.set_name(user);
+  
+    CompletionQueue cq;             // 用来生产者消费者模型异步通信的队列
+
+    std::unique_ptr<ClientAsyncResponseReader<HelloReply> > rpc (stub_->AsyncSayHello(&context, request, &cq)); // 构建rpc对象时cq传下去
+    
+    rpc->Finish(&reply, &status, (void*)1); // rpc请求完成后，返回服务器的reply、status、(void*)1可以认为时一个tag，该tag时req的别名
+    
+    void* got_tag;
+    bool ok = false;    
+    GPR_ASSERT(cq.Next(&got_tag, &ok));     // 阻塞，直至cq队列中下一个结果可用，可以检查cq是否正在关闭，是否有任何类型的事件发生    
+    GPR_ASSERT(got_tag == (void*)1);        // 验证“cq”的结果是否对应于我们的上一个的tag请求   
+    GPR_ASSERT(ok);                         // 请求成功完成
+
+    if (status.ok()) {
+      return reply.message();
+    } else {
+      return "RPC failed";
+    }
+  }
+
+ private:
+  std::unique_ptr<Greeter::Stub> stub_;
+};
+
+int main(int argc, char** argv) {
+  absl::ParseCommandLine(argc, argv);
+  std::string target_str = absl::GetFlag(FLAGS_target)
+  GreeterClient greeter(grpc::CreateChannel(target_str, grpc::InsecureChannelCredentials()));
+  
+  std::string user("world");
+  std::string reply = greeter.ClientSayHello(user);  // The actual RPC call!
+  std::cout << "Greeter received: " << reply << std::endl;
+
+  return 0;
+}
 ```
-## 4.2 异步的server.cc
+## 4.2 异步的client.cc实现方式二
+```
+
+```
+## 4.3 异步的server.cc
 ```
 ```
 # 5.回调方式
