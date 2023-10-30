@@ -98,3 +98,454 @@ HTTP2.0:   多个请求可以同时下发, 谁先响应谁先返回（epoll方�
 
 HTTP3.0： QUIC协议基于UDP协议，哪个包丢了发哪个包
 ```
+# 四、 RPC四种流的示例
+## 4.1 proto文件定义
+```
+service RouteGuide {
+  // 简单RPC 输入：点      输出：构建特征
+  rpc GetFeature(Point) returns (Feature) {}
+
+  // 服务端流 输入：特征矩形框  返回：是否包含了某个景点
+  rpc ListFeatures(Rectangle) returns (stream Feature) {}
+
+  // 客户端流 输入：点流 输出：路径总结
+  rpc RecordRoute(stream Point) returns (RouteSummary) {}
+
+  // 双向流RPC 输入：路径标记流 返回：路径标记流
+  rpc RouteChat(stream RouteNote) returns (stream RouteNote) {}
+}
+
+// 表示经纬度的点
+message Point {
+  int32 latitude = 1;
+  int32 longitude = 2;
+}
+
+// 由点构成的矩形框
+message Rectangle {
+  Point lo = 1;
+  Point hi = 2;
+}
+
+// 根据一些点构成一个路径标记 并给其路径标记命名
+message Feature {
+  string name = 1;
+  Point location = 2;
+}
+
+// 给定的点构成了RoutineNote消息
+message RouteNote {
+  Point location = 1;
+  string message = 2;
+}
+
+// RouteSummary是响应记录 包含点的个数、特征点数、覆盖的总距离数、时间
+message RouteSummary {
+  int32 point_count = 1;
+  int32 feature_count = 2;
+  int32 distance = 3;
+  int32 elapsed_time = 4;
+}
+```
+## 4.2 route_guide.client.cc文件
+```
+#include <chrono>
+#include <iostream>
+#include <memory>
+#include <random>
+#include <string>
+#include <thread>
+
+#include "helper.h"
+
+#include <grpc/grpc.h>
+#include <grpcpp/channel.h>
+#include <grpcpp/client_context.h>
+#include <grpcpp/create_channel.h>
+#include <grpcpp/security/credentials.h>
+#ifdef BAZEL_BUILD
+#include "examples/protos/route_guide.grpc.pb.h"
+#else
+#include "route_guide.grpc.pb.h"
+#endif
+
+using grpc::Channel;
+using grpc::ClientContext;
+using grpc::ClientReader;
+using grpc::ClientReaderWriter;
+using grpc::ClientWriter;
+using grpc::Status;
+using routeguide::Feature;
+using routeguide::Point;
+using routeguide::Rectangle;
+using routeguide::RouteGuide;
+using routeguide::RouteNote;
+using routeguide::RouteSummary;
+
+Point MakePoint(long latitude, long longitude) {
+  Point p;
+  p.set_latitude(latitude);
+  p.set_longitude(longitude);
+  return p;
+}
+
+Feature MakeFeature(const std::string& name, long latitude, long longitude) {
+  Feature f;
+  f.set_name(name);
+  f.mutable_location()->CopyFrom(MakePoint(latitude, longitude));
+  return f;
+}
+
+RouteNote MakeRouteNote(const std::string& message, long latitude,
+                        long longitude) {
+  RouteNote n;
+  n.set_message(message);
+  n.mutable_location()->CopyFrom(MakePoint(latitude, longitude));
+  return n;
+}
+
+class RouteGuideClient {
+ public:
+  RouteGuideClient(std::shared_ptr<Channel> channel, const std::string& db)
+      : stub_(RouteGuide::NewStub(channel)) {
+    routeguide::ParseDb(db, &feature_list_);
+  }
+------------------------------------------简单RPC---------------------------------------------------
+  void GetFeature() {
+    Point point;
+    Feature feature;
+    point = MakePoint(409146138, -746188906);
+    GetOneFeature(point, &feature);
+    point = MakePoint(0, 0);
+    GetOneFeature(point, &feature);
+  }
+------------------------------------------简单RPC---------------------------------------------------
+------------------------------------------服务端流RPC-----------------------------------------------
+  void ListFeatures() {
+    routeguide::Rectangle rect;
+    Feature feature;
+    ClientContext context;
+
+    rect.mutable_lo()->set_latitude(400000000);
+    rect.mutable_lo()->set_longitude(-750000000);
+    rect.mutable_hi()->set_latitude(420000000);
+    rect.mutable_hi()->set_longitude(-730000000);
+    std::cout << "Looking for features between 40, -75 and 42, -73"
+              << std::endl;
+
+    std::unique_ptr<ClientReader<Feature> > reader(                        // 构造reader
+        stub_->ListFeatures(&context, rect));
+    while (reader->Read(&feature)) {                                       // reader->Read()
+      std::cout << "Found feature called " << feature.name() << " at "
+                << feature.location().latitude() / kCoordFactor_ << ", "
+                << feature.location().longitude() / kCoordFactor_ << std::endl;
+    }
+    Status status = reader->Finish();                                      // reader->finish()
+    if (status.ok()) {
+      std::cout << "ListFeatures rpc succeeded." << std::endl;
+    } else {
+      std::cout << "ListFeatures rpc failed." << std::endl;
+    }
+  }
+------------------------------------------服务端流RPC-----------------------------------------------
+
+------------------------------------------客户端流RPC-----------------------------------------------
+  void RecordRoute() {
+    Point point;
+    RouteSummary stats;
+    ClientContext context;
+    const int kPoints = 10;
+    unsigned seed = std::chrono::system_clock::now().time_since_epoch().count();
+
+    std::default_random_engine generator(seed);
+    std::uniform_int_distribution<int> feature_distribution(
+        0, feature_list_.size() - 1);
+    std::uniform_int_distribution<int> delay_distribution(500, 1500);
+
+    std::unique_ptr<ClientWriter<Point> > writer(                              // 构造writer智能指针 <ClientWriter<Point> >
+        stub_->RecordRoute(&context, &stats));
+    for (int i = 0; i < kPoints; i++) {
+      const Feature& f = feature_list_[feature_distribution(generator)];
+      std::cout << "Visiting point " << f.location().latitude() / kCoordFactor_
+                << ", " << f.location().longitude() / kCoordFactor_
+                << std::endl;
+      if (!writer->Write(f.location())) {                                     // writer->Write()
+        // Broken stream.
+        break;
+      }
+      std::this_thread::sleep_for(
+          std::chrono::milliseconds(delay_distribution(generator)));
+    }
+    writer->WritesDone();                                                    // writer->Finish();
+    Status status = writer->Finish();
+    if (status.ok()) {
+      std::cout << "Finished trip with " << stats.point_count() << " points\n"
+                << "Passed " << stats.feature_count() << " features\n"
+                << "Travelled " << stats.distance() << " meters\n"
+                << "It took " << stats.elapsed_time() << " seconds"
+                << std::endl;
+    } else {
+      std::cout << "RecordRoute rpc failed." << std::endl;
+    }
+  }
+------------------------------------------客户端流RPC-----------------------------------------------
+-------------------------------------------双向流RPC------------------------------------------------
+  void RouteChat() {
+    ClientContext context;
+
+    std::shared_ptr<ClientReaderWriter<RouteNote, RouteNote> > stream(                    // stream指针 <ClientReaderWriter<RouteNote, RouteNote> >
+        stub_->RouteChat(&context));
+
+    std::thread writer([stream]() {                                                       // 构造写的线程 std::thread writer 写的流程一样的
+      std::vector<RouteNote> notes{MakeRouteNote("First message", 0, 0),
+                                   MakeRouteNote("Second message", 0, 1),
+                                   MakeRouteNote("Third message", 1, 0),
+                                   MakeRouteNote("Fourth message", 0, 0)};
+      for (const RouteNote& note : notes) {
+        std::cout << "Sending message " << note.message() << " at "
+                  << note.location().latitude() << ", "
+                  << note.location().longitude() << std::endl;
+        stream->Write(note); // ****
+      }
+      stream->WritesDone();  // ****
+    });
+
+    RouteNote server_note;                                                                // stream->Read()
+    while (stream->Read(&server_note)) {
+      std::cout << "Got message " << server_note.message() << " at "
+                << server_note.location().latitude() << ", "
+                << server_note.location().longitude() << std::endl;
+    }
+    writer.join();                                                                       // writer线程阻塞直至写完
+    Status status = stream->Finish();                                                    // stream->Finish()
+    if (!status.ok()) {
+      std::cout << "RouteChat rpc failed." << std::endl;
+    }
+  }
+-------------------------------------------双向流RPC------------------------------------------------
+ private:
+  bool GetOneFeature(const Point& point, Feature* feature) {
+    ClientContext context;
+    Status status = stub_->GetFeature(&context, point, feature);
+    if (!status.ok()) {
+      std::cout << "GetFeature rpc failed." << std::endl;
+      return false;
+    }
+    if (!feature->has_location()) {
+      std::cout << "Server returns incomplete feature." << std::endl;
+      return false;
+    }
+    if (feature->name().empty()) {
+      std::cout << "Found no feature at "
+                << feature->location().latitude() / kCoordFactor_ << ", "
+                << feature->location().longitude() / kCoordFactor_ << std::endl;
+    } else {
+      std::cout << "Found feature called " << feature->name() << " at "
+                << feature->location().latitude() / kCoordFactor_ << ", "
+                << feature->location().longitude() / kCoordFactor_ << std::endl;
+    }
+    return true;
+  }
+
+  const float kCoordFactor_ = 10000000.0;
+  std::unique_ptr<RouteGuide::Stub> stub_;             // 客户端stub_
+  std::vector<Feature> feature_list_;                  // featurelist
+};
+
+int main(int argc, char** argv) {
+  // Expect only arg: --db_path=path/to/route_guide_db.json.
+  std::string db = routeguide::GetDbFileContent(argc, argv);
+  RouteGuideClient guide(
+      grpc::CreateChannel("localhost:50051",
+                          grpc::InsecureChannelCredentials()),
+      db);
+
+  std::cout << "-------------- GetFeature --------------" << std::endl;
+  guide.GetFeature();
+  std::cout << "-------------- ListFeatures --------------" << std::endl;
+  guide.ListFeatures();
+  std::cout << "-------------- RecordRoute --------------" << std::endl;
+  guide.RecordRoute();
+  std::cout << "-------------- RouteChat --------------" << std::endl;
+  guide.RouteChat();
+
+  return 0;
+}
+```
+## 4.3 route_guide_server.cc
+```
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <iostream>
+#include <memory>
+#include <string>
+
+#include "helper.h"
+
+#include <grpc/grpc.h>
+#include <grpcpp/security/server_credentials.h>
+#include <grpcpp/server.h>
+#include <grpcpp/server_builder.h>
+#include <grpcpp/server_context.h>
+#ifdef BAZEL_BUILD
+#include "examples/protos/route_guide.grpc.pb.h"
+#else
+#include "route_guide.grpc.pb.h"
+#endif
+
+using grpc::Server;
+using grpc::ServerBuilder;
+using grpc::ServerContext;
+using grpc::ServerReader;
+using grpc::ServerReaderWriter;
+using grpc::ServerWriter;
+using grpc::Status;
+using routeguide::Feature;
+using routeguide::Point;
+using routeguide::Rectangle;
+using routeguide::RouteGuide;
+using routeguide::RouteNote;
+using routeguide::RouteSummary;
+using std::chrono::system_clock;
+
+float ConvertToRadians(float num) { return num * 3.1415926 / 180; }
+
+// The formula is based on http://mathforum.org/library/drmath/view/51879.html
+float GetDistance(const Point& start, const Point& end) {
+  const float kCoordFactor = 10000000.0;
+  float lat_1 = start.latitude() / kCoordFactor;
+  float lat_2 = end.latitude() / kCoordFactor;
+  float lon_1 = start.longitude() / kCoordFactor;
+  float lon_2 = end.longitude() / kCoordFactor;
+  float lat_rad_1 = ConvertToRadians(lat_1);
+  float lat_rad_2 = ConvertToRadians(lat_2);
+  float delta_lat_rad = ConvertToRadians(lat_2 - lat_1);
+  float delta_lon_rad = ConvertToRadians(lon_2 - lon_1);
+
+  float a = pow(sin(delta_lat_rad / 2), 2) +
+            cos(lat_rad_1) * cos(lat_rad_2) * pow(sin(delta_lon_rad / 2), 2);
+  float c = 2 * atan2(sqrt(a), sqrt(1 - a));
+  int R = 6371000;  // metres
+
+  return R * c;
+}
+
+std::string GetFeatureName(const Point& point,
+                           const std::vector<Feature>& feature_list) {
+  for (const Feature& f : feature_list) {
+    if (f.location().latitude() == point.latitude() &&
+        f.location().longitude() == point.longitude()) {
+      return f.name();
+    }
+  }
+  return "";
+}
+
+class RouteGuideImpl final : public RouteGuide::Service {
+ public:
+  explicit RouteGuideImpl(const std::string& db) {
+    routeguide::ParseDb(db, &feature_list_);
+  }
+------------------------------------------简单RPC---------------------------------------------------
+  Status GetFeature(ServerContext* context, const Point* point,
+                    Feature* feature) override {
+    feature->set_name(GetFeatureName(*point, feature_list_));
+    feature->mutable_location()->CopyFrom(*point);
+    return Status::OK;
+  }
+------------------------------------------简单RPC---------------------------------------------------
+------------------------------------------服务端流RPC-----------------------------------------------
+  Status ListFeatures(ServerContext* context,
+                      const routeguide::Rectangle* rectangle,
+                      ServerWriter<Feature>* writer) override {             // 参数：const routeguide::Rectangle* rectangle和ServerWriter<Feature>* writer
+    auto lo = rectangle->lo();
+    auto hi = rectangle->hi();
+    long left = (std::min)(lo.longitude(), hi.longitude());
+    long right = (std::max)(lo.longitude(), hi.longitude());
+    long top = (std::max)(lo.latitude(), hi.latitude());
+    long bottom = (std::min)(lo.latitude(), hi.latitude());
+    for (const Feature& f : feature_list_) {
+      if (f.location().longitude() >= left &&
+          f.location().longitude() <= right &&
+          f.location().latitude() >= bottom && f.location().latitude() <= top) {
+        writer->Write(f);                                                  // writer->Write()
+      } 
+    }
+    return Status::OK;
+  }
+------------------------------------------客户端流RPC-----------------------------------------------
+  Status RecordRoute(ServerContext* context, ServerReader<Point>* reader,
+                     RouteSummary* summary) override {                   // 参数 ServerReader<Point>* reader, RouteSummary* summary
+    Point point;
+    int point_count = 0;
+    int feature_count = 0;
+    float distance = 0.0;
+    Point previous;
+
+    system_clock::time_point start_time = system_clock::now();
+    while (reader->Read(&point)) {                                     // reader->Read();
+      point_count++;
+      if (!GetFeatureName(point, feature_list_).empty()) {
+        feature_count++;
+      }
+      if (point_count != 1) {
+        distance += GetDistance(previous, point);
+      }
+      previous = point;
+    }
+    system_clock::time_point end_time = system_clock::now();
+    summary->set_point_count(point_count);
+    summary->set_feature_count(feature_count);
+    summary->set_distance(static_cast<long>(distance));
+    auto secs =
+        std::chrono::duration_cast<std::chrono::seconds>(end_time - start_time);
+    summary->set_elapsed_time(secs.count());
+
+    return Status::OK;
+  }
+------------------------------------------客户端流RPC-----------------------------------------------
+-------------------------------------------双向流RPC------------------------------------------------
+  Status RouteChat(ServerContext* context,
+                   ServerReaderWriter<RouteNote, RouteNote>* stream) override { // 参数：ServerReaderWriter<RouteNote, RouteNote>* stream
+    RouteNote note;
+    while (stream->Read(&note)) {                                               // stream->Read()
+      std::unique_lock<std::mutex> lock(mu_);
+      for (const RouteNote& n : received_notes_) {
+        if (n.location().latitude() == note.location().latitude() &&
+            n.location().longitude() == note.location().longitude()) {
+          stream->Write(n);                                                     // stream->Write()
+        }
+      }
+      received_notes_.push_back(note);
+    }
+
+    return Status::OK;
+  }
+-------------------------------------------双向流RPC------------------------------------------------
+ private:
+  std::vector<Feature> feature_list_;                          // featureList
+  std::mutex mu_;                                              // mutex
+  std::vector<RouteNote> received_notes_;                      // vector<RouteNote>
+};
+
+void RunServer(const std::string& db_path) {
+  std::string server_address("0.0.0.0:50051");
+  RouteGuideImpl service(db_path);
+
+  ServerBuilder builder;
+  builder.AddListeningPort(server_address, grpc::InsecureServerCredentials());
+  builder.RegisterService(&service);
+  std::unique_ptr<Server> server(builder.BuildAndStart());
+  std::cout << "Server listening on " << server_address << std::endl;
+  server->Wait();
+}
+
+int main(int argc, char** argv) {
+  // Expect only arg: --db_path=path/to/route_guide_db.json.
+  std::string db = routeguide::GetDbFileContent(argc, argv);
+  RunServer(db);
+
+  return 0;
+}
+```
